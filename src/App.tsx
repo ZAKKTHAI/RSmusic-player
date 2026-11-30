@@ -16,6 +16,7 @@ type MpvStatus = {
   position: number | null;
   duration: number | null;
   volume: number | null;
+  eof_reached: boolean;
 };
 
 type YouTubePlaylist = {
@@ -190,6 +191,8 @@ function App() {
   const [isArtworkRotating, setIsArtworkRotating] = useState(false);
   const [rotationSpeed, setRotationSpeed] = useState<"normal" | "fast">("normal");
   const [lastPlayedUrl, setLastPlayedUrl] = useState<string | null>(null);
+  const eofHandledRef = useRef(false);
+
 
   const {
     queue,
@@ -279,7 +282,7 @@ function App() {
   async function refreshRemoteStatus() {
     try {
       await sendRemoteCommand(
-        "python3 -c \"import socket,json; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/$(id -u)/rsmusic/mpv.sock'); f=s.makefile('r'); get=lambda p: (s.sendall((json.dumps({'command':['get_property',p]})+chr(10)).encode()),json.loads(f.readline()).get('data'))[1]; idle=get('idle-active'); paused=get('pause'); title=get('media-title'); pos=get('time-pos'); dur=get('duration'); vol=get('volume'); print('RSMUSIC_STATUS:'+json.dumps({'playing':not idle,'paused':bool(paused),'title':title,'position':pos,'duration':dur,'volume':vol})); s.close()\""
+        "python3 -c \"import socket,json; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/$(id -u)/rsmusic/mpv.sock'); f=s.makefile('r'); get=lambda p: (s.sendall((json.dumps({'command':['get_property',p]})+chr(10)).encode()),json.loads(f.readline()).get('data'))[1]; idle=get('idle-active'); paused=get('pause'); title=get('media-title'); pos=get('time-pos'); dur=get('duration'); vol=get('volume'); eof=get('eof-reached'); print('RSMUSIC_STATUS:'+json.dumps({'playing':not idle,'paused':bool(paused),'title':title,'position':pos,'duration':dur,'volume':vol,'eof_reached':bool(eof)})); s.close()\""
       );
     } catch (error) {
       console.error("リモートmpv状態取得エラー:", error);
@@ -461,6 +464,39 @@ function App() {
     setUrl("");
   }
 
+  async function handlePlaybackEnded() {
+    if (eofHandledRef.current) return;
+    eofHandledRef.current = true;
+
+    if (!currentTrack || queue.length === 0) return;
+
+    try {
+      let track: Track | null = null;
+
+      if (repeatMode === "one") {
+        track = currentTrack;
+      } else {
+        track = nextTrack();
+      }
+
+      if (!track) {
+        setMessage("キューの最後まで再生しました");
+        return;
+      }
+
+      if (playbackTarget === "remote") {
+        await playRemoteUrl(track.url);
+      } else {
+        await invoke("mpv_play", { url: track.url });
+      }
+
+      setLastPlayedUrl(track.url);
+      setMessage(`自動再生中: ${track.title}`);
+    } catch (error) {
+      setMessage(`自動再生エラー: ${String(error)}`);
+    }
+  }
+
   async function playNextTrack() {
     const track = nextTrack();
 
@@ -563,6 +599,16 @@ function App() {
   }, [playbackTarget, terminalConnected]);
 
   const activeStatus = playbackTarget === "remote" ? remoteStatus : status;
+
+  useEffect(() => {
+    if (activeStatus?.playing) {
+      eofHandledRef.current = false;
+    }
+
+    if (activeStatus?.eof_reached && !eofHandledRef.current) {
+      void handlePlaybackEnded();
+    }
+  }, [activeStatus?.playing, activeStatus?.eof_reached]);
 
   const progress =
     activeStatus?.position != null && activeStatus?.duration

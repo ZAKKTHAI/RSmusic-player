@@ -41,6 +41,7 @@ impl Drop for MpvState {
 pub struct MpvStatus {
     pub playing: bool,
     pub paused: bool,
+    pub eof_reached: bool,
     pub title: Option<String>,
     pub position: Option<f64>,
     pub duration: Option<f64>,
@@ -166,5 +167,8 @@ pub fn mpv_get_status() -> Result<MpvStatus, String> {
         position: get_property("time-pos").and_then(|v| v.as_f64()),
         duration: get_property("duration").and_then(|v| v.as_f64()),
         volume: get_property("volume").and_then(|v| v.as_f64()),
+        eof_reached: get_property("eof-reached")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     })
 }
