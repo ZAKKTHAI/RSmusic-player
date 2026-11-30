@@ -844,3 +844,16 @@ button:disabled {
   background: rgba(167, 139, 250, 0.25);
   border-color: var(--accent);
 }
+.remote-info {
+  margin-top: 18px;
+  padding: 16px;
+  background: #191923;
+  border: 1px solid #383849;
+  border-radius: 10px;
+  color: #d5d5e5;
+  font-family: monospace;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

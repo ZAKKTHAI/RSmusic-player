@@ -14,7 +14,7 @@ type MpvStatus = {
   volume: number | null;
 };
 
-type Page = "home" | "search" | "library" | "playlists" | "queue";
+type Page = "home" | "search" | "library" | "playlists" | "queue" | "ssh";
 
 function formatTime(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return "0:00";
@@ -33,8 +33,86 @@ function App() {
   const [message, setMessage] = useState("プレーヤーを準備しています...");
   const [loading, setLoading] = useState(false);
 
+  const [sshHost, setSshHost] = useState("");
+  const [sshUsername, setSshUsername] = useState("zakkth");
+  const [sshPort, setSshPort] = useState("22");
+  const [sshConnected, setSshConnected] = useState(false);
+  const [sshMessage, setSshMessage] = useState("");
+  const [sshLoading, setSshLoading] = useState(false);
+  const [sshPassword, setSshPassword] = useState("");
+  const [remoteInfo, setRemoteInfo] = useState("");
+  const [remoteInfoLoading, setRemoteInfoLoading] = useState(false);
+
+  async function testSshConnection() {
+    if (!sshHost.trim() || !sshUsername.trim()) {
+      setSshMessage("ホスト名とユーザー名を入力してください");
+      return;
+    }
+
+    const port = Number(sshPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setSshMessage("ポート番号が不正です");
+      return;
+    }
+
+    setSshLoading(true);
+    setSshConnected(false);
+    setSshMessage("SSH接続を確認しています...");
+
+    try {
+      const result = await invoke<string>("ssh_test", {
+        host: sshHost.trim(),
+        username: sshUsername.trim(),
+        port,
+        password: sshPassword,
+      });
+
+
+      setSshConnected(true);
+      setSshMessage(result);
+    } catch (error) {
+      setSshConnected(false);
+      setSshMessage(String(error));
+    } finally {
+      setSshLoading(false);
+      setSshPassword("");
+    }
+  }
+
+  async function fetchRemoteInfo() {
+    if (!sshHost.trim() || !sshUsername.trim()) {
+      setRemoteInfo("ホスト名とユーザー名を入力してください");
+      return;
+    }
+
+    const port = Number(sshPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setRemoteInfo("ポート番号が不正です");
+      return;
+    }
+
+    setRemoteInfoLoading(true);
+    setRemoteInfo("リモート環境を調査しています...");
+
+    try {
+      const result = await invoke<string>("ssh_info", {
+        host: sshHost.trim(),
+        username: sshUsername.trim(),
+        port,
+        password: sshPassword,
+      });
+
+      setRemoteInfo(result);
+    } catch (error) {
+      setRemoteInfo(`取得失敗: ${String(error)}`);
+    } finally {
+      setRemoteInfoLoading(false);
+    }
+  }
+
   const [isArtworkRotating, setIsArtworkRotating] = useState(false);
   const [rotationSpeed, setRotationSpeed] = useState<"normal" | "fast">("normal");
+  const [lastPlayedUrl, setLastPlayedUrl] = useState<string | null>(null);
 
   const {
     queue,
@@ -67,6 +145,25 @@ function App() {
       setStatus(result);
     } catch {
       // mpvが起動していない場合は次の更新を待つ
+    }
+  }
+
+  async function reloadCurrentTrack() {
+    if (!lastPlayedUrl) {
+      setMessage("再生履歴がありません");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      await invoke("mpv_play", { url: lastPlayedUrl });
+      await refreshStatus();
+      setMessage("曲を最初から再生しました");
+    } catch (error) {
+      setMessage(`再読み込みエラー: ${String(error)}`);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -106,9 +203,8 @@ function App() {
 
     try {
       await invoke("mpv_play", { url: targetUrl });
-
+      setLastPlayedUrl(targetUrl);
       addTrack(track);
-
       setMessage("キューに追加して再生を開始しました");
       await refreshStatus();
     } catch (error) {
@@ -151,6 +247,7 @@ function App() {
 
     try {
       await invoke("mpv_play", { url: track.url });
+      setLastPlayedUrl(track.url);
       setMessage(`次の曲を再生中: ${track.title}`);
       await refreshStatus();
     } catch (error) {
@@ -172,6 +269,7 @@ function App() {
 
     try {
       await invoke("mpv_play", { url: track.url });
+      setLastPlayedUrl(track.url);
       setMessage(`前の曲を再生中: ${track.title}`);
       await refreshStatus();
     } catch (error) {
@@ -226,6 +324,7 @@ function App() {
     { id: "queue", icon: "☷", label: "再生キュー" },
     { id: "library", icon: "▤", label: "ライブラリ" },
     { id: "playlists", icon: "♫", label: "プレイリスト" },
+    { id: "ssh", icon: "⌁", label: "SSH接続" },
   ];
 
 
@@ -539,6 +638,7 @@ function App() {
                             try {
                               setLoading(true);
                               await invoke("mpv_play", { url: track.url });
+                              setLastPlayedUrl(track.url);
                               setCurrentIndex(index);
                               await refreshStatus();
                             } catch (error) {
@@ -562,6 +662,86 @@ function App() {
                     ))}
                   </div>
                 )}
+              </section>
+          )}
+            {page === "ssh" && (
+              <section className="page-section">
+                <div className="eyebrow">REMOTE CONNECTION</div>
+                <h1>SSH接続</h1>
+
+                <div className="url-card">
+                  <div className="url-card-icon">⌁</div>
+                  <div className="url-card-content">
+                    <h3>接続先設定</h3>
+                    <p>Tailscale IPまたはホスト名を入力してください。</p>
+
+                    <div className="ssh-form">
+                      <label>
+                        ホスト名 / IP
+                        <input
+                          value={sshHost}
+                          onChange={(e) => setSshHost(e.target.value)}
+                          placeholder="100.x.x.x"
+                        />
+                      </label>
+
+                      <label>
+                        ユーザー名
+                        <input
+                          value={sshUsername}
+                          onChange={(e) => setSshUsername(e.target.value)}
+                        />
+                      </label>
+
+                      <label>
+                        ポート
+                        <input
+                          type="number"
+                          value={sshPort}
+                          onChange={(e) => setSshPort(e.target.value)}
+                        />
+                      </label>
+
+                      <label>
+                        パスワード
+                        <input
+                          type="password"
+                          value={sshPassword}
+                          onChange={(e) => setSshPassword(e.target.value)}
+                          placeholder="SSH password"
+                          autoComplete="off"
+                        />
+                      </label>
+
+                      <button
+                        className="primary-button"
+                        onClick={testSshConnection}
+                        disabled={sshLoading}
+                      >
+                        {sshLoading ? "接続確認中..." : "SSH接続テスト"}
+                    </button>
+
+                    <button
+                      className="primary-button"
+                      onClick={fetchRemoteInfo}
+                      disabled={remoteInfoLoading || sshLoading}
+                    >
+                      {remoteInfoLoading ? "取得中..." : "リモート環境情報を取得"}
+                    </button>
+
+                    {remoteInfo && (
+                      <pre className="remote-info">
+                        {remoteInfo}
+                      </pre>
+                    )}
+                    </div>
+
+                    <p>
+                      {sshConnected ? "● 接続成功" : "● 未接続"}
+                    </p>
+                    {sshMessage && <p>{sshMessage}</p>}
+                  </div>
+                </div>
               </section>
             )}
         </div>
@@ -602,6 +782,15 @@ function App() {
                 disabled={loading || queue.length === 0}
               >
                 ◀
+              </button>
+
+              <button
+                className="control-button"
+                title="現在の曲を最初から再生"
+                onClick={reloadCurrentTrack}
+                disabled={loading}
+              >
+                ⟳
               </button>
 
               <button

@@ -1,4 +1,5 @@
 mod player;
+mod remote;
 use tauri::Manager;
 
 use player::{MpvState, mpv_get_status, mpv_pause, mpv_play, mpv_resume, mpv_start, mpv_stop};
@@ -15,6 +16,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             greet,
+            remote::ssh_test,
+            remote::ssh_info,
             mpv_start,
             mpv_play,
             mpv_pause,
