@@ -1,5 +1,6 @@
 mod player;
 mod remote;
+mod terminal;
 use tauri::Manager;
 
 use player::{MpvState, mpv_get_status, mpv_pause, mpv_play, mpv_resume, mpv_start, mpv_stop};
@@ -13,6 +14,7 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .manage(MpvState::default())
+        .manage(terminal::TerminalState::default())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             greet,
@@ -23,7 +25,11 @@ pub fn run() {
             mpv_pause,
             mpv_resume,
             mpv_stop,
-            mpv_get_status
+            mpv_get_status,
+            terminal::terminal_connect,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_disconnect,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

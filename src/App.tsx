@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Track } from "./types/music";
 import { useQueue } from "./hooks/useQueue";
 import { getYouTubeThumbnail } from "./utils/thumbnail";
 import "./App.css";
+import { listen } from "@tauri-apps/api/event";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
 
 type MpvStatus = {
   playing: boolean;
@@ -27,6 +31,7 @@ function formatTime(seconds: number | null): string {
 
 function App() {
   const [page, setPage] = useState<Page>("home");
+  type PlaybackTarget = "local" | "remote";
   const [url, setUrl] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<MpvStatus | null>(null);
@@ -42,6 +47,17 @@ function App() {
   const [sshPassword, setSshPassword] = useState("");
   const [remoteInfo, setRemoteInfo] = useState("");
   const [remoteInfoLoading, setRemoteInfoLoading] = useState(false);
+
+  const terminalContainerRef = useRef<HTMLDivElement | null>(null);
+  const terminalRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const [terminalConnected, setTerminalConnected] = useState(false);
+  const [terminalMessage, setTerminalMessage] = useState("");
+  const [playbackTarget, setPlaybackTarget] =
+    useState<PlaybackTarget>("local");
+
+  const [remoteStatus, setRemoteStatus] = useState<MpvStatus | null>(null);
+  const remoteStatusBufferRef = useRef("");
 
   async function testSshConnection() {
     if (!sshHost.trim() || !sshUsername.trim()) {
@@ -110,6 +126,50 @@ function App() {
     }
   }
 
+  async function connectTerminal() {
+    const host = sshHost.trim();
+    const username = sshUsername.trim();
+
+    if (!host || !username) {
+      setTerminalMessage("ホスト名とユーザー名を入力してください");
+      return;
+    }
+
+    const port = Number(sshPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setTerminalMessage("ポート番号が不正です");
+      return;
+    }
+
+    try {
+      setTerminalMessage("SSHセッションを開始しています...");
+      await invoke("terminal_connect", {
+        host,
+        username,
+        port,
+      });
+      setTerminalConnected(true);
+      setTerminalMessage("SSHプロセスを起動しました。認証を進めてください。");
+      terminalRef.current?.focus();
+    } catch (error) {
+      setTerminalConnected(false);
+      setTerminalMessage(`接続失敗: ${String(error)}`);
+    }
+  }
+
+  async function disconnectTerminal() {
+    try {
+      await invoke("terminal_disconnect");
+      setTerminalMessage("切断しました");
+    } catch (error) {
+      setTerminalMessage(`切断エラー: ${String(error)}`);
+    } finally {
+      setTerminalConnected(false);
+    }
+  }
+
+
+
   const [isArtworkRotating, setIsArtworkRotating] = useState(false);
   const [rotationSpeed, setRotationSpeed] = useState<"normal" | "fast">("normal");
   const [lastPlayedUrl, setLastPlayedUrl] = useState<string | null>(null);
@@ -139,6 +199,91 @@ function App() {
     cycleRepeatMode,
   });
 
+  async function sendRemoteCommand(command: string) {
+    if (!terminalConnected) {
+      throw new Error("SSHに接続されていません");
+    }
+
+    await invoke("terminal_write", {
+      data: `${command}\n`,
+    });
+  }
+
+  async function startRemotePlayer() {
+    try {
+      await sendRemoteCommand(
+        "mkdir -p /run/user/$(id -u)/rsmusic && " +
+        "nohup env XDG_RUNTIME_DIR=/run/user/$(id -u) " +
+        "PULSE_SERVER=unix:/run/user/$(id -u)/pulse/native " +
+        "mpv --idle=yes --no-video --no-terminal " +
+        "--input-ipc-server=/run/user/$(id -u)/rsmusic/mpv.sock " +
+        "</dev/null >/tmp/rsmusic-mpv.log 2>&1 &"
+      );
+
+      setSshMessage("リモートmpvの起動コマンドを送信しました");
+    } catch (error) {
+      setSshMessage(`リモートmpv起動エラー: ${String(error)}`);
+    }
+  }
+
+  async function playRemoteUrl(targetUrl: string) {
+    if (!targetUrl.trim()) {
+      setMessage("再生URLを入力してください");
+      return;
+    }
+
+    try {
+      const encodedUrl = btoa(
+        String.fromCharCode(...new TextEncoder().encode(targetUrl))
+      );
+
+      await sendRemoteCommand(
+        `python3 -c "import socket,json,base64; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/$(id -u)/rsmusic/mpv.sock'); s.sendall((json.dumps({'command':['loadfile',base64.b64decode('${encodedUrl}').decode(),'replace']})+'\\\\n').encode()); s.close()"`
+      );
+
+      setMessage("リモートPCに再生コマンドを送信しました");
+    } catch (error) {
+      setMessage(`リモート再生エラー: ${String(error)}`);
+    }
+  }
+
+  async function sendRemoteMpvCommand(command: (string | boolean | number)[]) {
+    const encoded = btoa(
+      JSON.stringify({
+        command,
+        request_id: 1,
+      })
+    );
+
+    await sendRemoteCommand(
+      `python3 -c "import socket,base64; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/$(id -u)/rsmusic/mpv.sock'); f=s.makefile('r'); s.sendall(base64.b64decode('${encoded}')+b'\\\\n'); print('RSMUSIC_COMMAND:'+f.readline().strip()); s.close()"`
+    );
+  }
+
+  async function refreshRemoteStatus() {
+    try {
+      await sendRemoteCommand(
+        "python3 -c \"import socket,json; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/$(id -u)/rsmusic/mpv.sock'); f=s.makefile('r'); get=lambda p: (s.sendall((json.dumps({'command':['get_property',p]})+chr(10)).encode()),json.loads(f.readline()).get('data'))[1]; idle=get('idle-active'); paused=get('pause'); title=get('media-title'); pos=get('time-pos'); dur=get('duration'); vol=get('volume'); print('RSMUSIC_STATUS:'+json.dumps({'playing':not idle,'paused':bool(paused),'title':title,'position':pos,'duration':dur,'volume':vol})); s.close()\""
+      );
+    } catch (error) {
+      console.error("リモートmpv状態取得エラー:", error);
+    }
+  }
+
+  async function checkRemotePlayer() {
+    try {
+      await sendRemoteCommand(
+        "if [ -S /run/user/$(id -u)/rsmusic/mpv.sock ]; then " +
+        "echo '[RSmusic] Remote mpv is ready'; " +
+        "else echo '[RSmusic] Remote mpv is not running'; fi"
+      );
+
+      setSshMessage("リモートmpvの状態確認コマンドを送信しました");
+    } catch (error) {
+      setSshMessage(`状態確認エラー: ${String(error)}`);
+    }
+  }
+
   async function refreshStatus() {
     try {
       const result = await invoke<MpvStatus>("mpv_get_status");
@@ -157,8 +302,14 @@ function App() {
     setLoading(true);
 
     try {
-      await invoke("mpv_play", { url: lastPlayedUrl });
-      await refreshStatus();
+      if (playbackTarget === "remote") {
+        await playRemoteUrl(lastPlayedUrl);
+        await refreshRemoteStatus();
+      } else {
+        await invoke("mpv_play", { url: lastPlayedUrl });
+        await refreshStatus();
+      }
+
       setMessage("曲を最初から再生しました");
     } catch (error) {
       setMessage(`再読み込みエラー: ${String(error)}`);
@@ -202,7 +353,11 @@ function App() {
     setLoading(true);
 
     try {
-      await invoke("mpv_play", { url: targetUrl });
+      if (playbackTarget === "remote") {
+        await playRemoteUrl(targetUrl);
+      } else {
+        await invoke("mpv_play", { url: targetUrl });
+      }
       setLastPlayedUrl(targetUrl);
       addTrack(track);
       setMessage("キューに追加して再生を開始しました");
@@ -246,10 +401,16 @@ function App() {
     setLoading(true);
 
     try {
-      await invoke("mpv_play", { url: track.url });
+      if (playbackTarget === "remote") {
+        await playRemoteUrl(track.url);
+        await refreshRemoteStatus();
+      } else {
+        await invoke("mpv_play", { url: track.url });
+        await refreshStatus();
+      }
+
       setLastPlayedUrl(track.url);
       setMessage(`次の曲を再生中: ${track.title}`);
-      await refreshStatus();
     } catch (error) {
       setMessage(`次の曲の再生エラー: ${String(error)}`);
     } finally {
@@ -268,10 +429,16 @@ function App() {
     setLoading(true);
 
     try {
-      await invoke("mpv_play", { url: track.url });
+      if (playbackTarget === "remote") {
+        await playRemoteUrl(track.url);
+        await refreshRemoteStatus();
+      } else {
+        await invoke("mpv_play", { url: track.url });
+        await refreshStatus();
+      }
+
       setLastPlayedUrl(track.url);
       setMessage(`前の曲を再生中: ${track.title}`);
-      await refreshStatus();
     } catch (error) {
       setMessage(`前の曲の再生エラー: ${String(error)}`);
     } finally {
@@ -310,13 +477,29 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (playbackTarget !== "remote" || !terminalConnected) {
+      return;
+    }
+
+    refreshRemoteStatus();
+
+    const timer = setInterval(() => {
+      refreshRemoteStatus();
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [playbackTarget, terminalConnected]);
+
+  const activeStatus = playbackTarget === "remote" ? remoteStatus : status;
+
   const progress =
-    status?.position != null && status?.duration
-      ? Math.min(100, Math.max(0, (status.position / status.duration) * 100))
+    activeStatus?.position != null && activeStatus?.duration
+      ? Math.min(100, Math.max(0, (activeStatus.position / activeStatus.duration) * 100))
       : 0;
 
-  const currentTitle = status?.title || "再生待機中";
-  const isPlaying = status?.playing && !status?.paused;
+  const currentTitle = activeStatus?.title || "再生待機中";
+  const isPlaying = activeStatus?.playing && !activeStatus?.paused;
 
   const navigation: { id: Page; icon: string; label: string }[] = [
     { id: "home", icon: "⌂", label: "ホーム" },
@@ -326,6 +509,114 @@ function App() {
     { id: "playlists", icon: "♫", label: "プレイリスト" },
     { id: "ssh", icon: "⌁", label: "SSH接続" },
   ];
+
+  useEffect(() => {
+    if (page !== "ssh" || !terminalContainerRef.current) {
+      return;
+    }
+
+    const terminal = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'monospace',
+      theme: {
+        background: "#101820",
+        foreground: "#e5e7eb",
+        cursor: "#8fe3a0",
+      },
+      convertEol: true,
+    });
+
+    const fitAddon = new FitAddon();
+    terminal.loadAddon(fitAddon);
+    terminal.open(terminalContainerRef.current);
+    fitAddon.fit();
+
+    terminalRef.current = terminal;
+    fitAddonRef.current = fitAddon;
+
+    let disposed = false;
+    let unlistenOutput: (() => void) | undefined;
+    let unlistenClosed: (() => void) | undefined;
+
+    terminal.writeln("RSmusic SSH Terminal");
+    terminal.writeln("接続ボタンを押してSSHセッションを開始してください。");
+    terminal.writeln("");
+
+    listen<string>("terminal-output", (event) => {
+      terminal.write(event.payload);
+
+      remoteStatusBufferRef.current += event.payload;
+
+      const marker = "RSMUSIC_STATUS:";
+      const buffer = remoteStatusBufferRef.current;
+      const markerIndex = buffer.lastIndexOf(marker);
+
+      if (markerIndex === -1) {
+        remoteStatusBufferRef.current = buffer.slice(-256);
+        return;
+      }
+
+      const lineEnd = buffer.indexOf("\n", markerIndex);
+
+      if (lineEnd === -1) {
+        return;
+      }
+
+      const jsonText = buffer
+        .slice(markerIndex + marker.length, lineEnd)
+        .trim();
+
+      try {
+        const parsed = JSON.parse(jsonText) as MpvStatus;
+        setRemoteStatus(parsed);
+      } catch (error) {
+        console.error("リモートmpv状態解析エラー:", error);
+      }
+
+      remoteStatusBufferRef.current = buffer.slice(lineEnd + 1);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenOutput = unlisten;
+    });
+
+    listen("terminal-closed", () => {
+      setTerminalConnected(false);
+      setTerminalMessage("SSHセッションが終了しました");
+      terminal.writeln("\r\n[SSH session closed]");
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenClosed = unlisten;
+    });
+
+    terminal.onData((data) => {
+      invoke("terminal_write", { data }).catch(() => {});
+    });
+
+    const handleResize = () => {
+      fitAddon.fit();
+
+      const dimensions = fitAddon.proposeDimensions();
+      if (dimensions) {
+        invoke("terminal_resize", {
+          cols: dimensions.cols,
+          rows: dimensions.rows,
+        }).catch(() => {});
+      }
+    };
+
+    window.addEventListener("resize", handleResize);
+
+    return () => {
+      disposed = true;
+      unlistenOutput?.();
+      unlistenClosed?.();
+      window.removeEventListener("resize", handleResize);
+      terminal.dispose();
+      terminalRef.current = null;
+      fitAddonRef.current = null;
+    };
+  }, [page]);
 
 
 
@@ -452,6 +743,36 @@ function App() {
               <section className="section">
                 <div className="section-heading">
                   <div>
+                    <div className="eyebrow">PLAYBACK DEVICE</div>
+                    <h2>再生先</h2>
+                  </div>
+                </div>
+
+                <div className="terminal-actions">
+                  <button
+                    className={`primary-button ${
+                      playbackTarget === "local" ? "active" : ""
+                    }`}
+                    onClick={() => setPlaybackTarget("local")}
+                  >
+                    このPC
+                  </button>
+
+                  <button
+                    className={`primary-button ${
+                      playbackTarget === "remote" ? "active" : ""
+                    }`}
+                    onClick={() => setPlaybackTarget("remote")}
+                    disabled={!terminalConnected}
+                  >
+                    Archcraft Remote
+                  </button>
+                </div>
+              </section>
+
+              <section className="section">
+                <div className="section-heading">
+                  <div>
                     <div className="eyebrow">GET STARTED</div>
                     <h2>音楽を再生する</h2>
                   </div>
@@ -511,15 +832,15 @@ function App() {
                     <p>
                       {isPlaying
                         ? "現在再生中"
-                        : status?.paused
+                        : activeStatus?.paused
                           ? "一時停止中"
                           : "再生待機中"}
                     </p>
                   </div>
                   <div className="status-time">
-                    {formatTime(status?.position ?? null)}
+                    {formatTime(activeStatus?.position ?? null)}
                     <span> / </span>
-                    {formatTime(status?.duration ?? null)}
+                    {formatTime(activeStatus?.duration ?? null)}
                   </div>
                 </div>
               </section>
@@ -741,7 +1062,57 @@ function App() {
                     </p>
                     {sshMessage && <p>{sshMessage}</p>}
                   </div>
+              </div>
+              <div className="url-card terminal-card">
+                <div className="url-card-content">
+                  <h3>SSH Terminal</h3>
+                  <p>
+                    接続後、ここからリモートPCのシェルを操作できます。
+                    初回接続時のfingerprint確認やパスワード入力も可能です。
+                  </p>
+
+                  <div className="terminal-actions">
+                    <button
+                      className="primary-button"
+                      onClick={connectTerminal}
+                      disabled={terminalConnected}
+                    >
+                      {terminalConnected ? "接続中" : "ターミナル接続"}
+                    </button>
+                    <button
+                      className="primary-button"
+                      onClick={startRemotePlayer}
+                      disabled={!terminalConnected}
+                    >
+                      ▶ リモートmpv起動
+                    </button>
+
+                    <button
+                      className="primary-button"
+                      onClick={checkRemotePlayer}
+                      disabled={!terminalConnected}
+                    >
+                      状態確認
+                    </button>
+
+
+                    <button
+                      className="primary-button"
+                      onClick={disconnectTerminal}
+                      disabled={!terminalConnected}
+                    >
+                      切断
+                    </button>
+                  </div>
+
+                  {terminalMessage && <p>{terminalMessage}</p>}
+
+                  <div
+                    className="terminal-container"
+                    ref={terminalContainerRef}
+                  />
                 </div>
+              </div>
               </section>
             )}
         </div>
@@ -760,7 +1131,7 @@ function App() {
             </div>
             <div className="track-info">
               <strong>{currentTitle}</strong>
-              <span>{status?.playing ? "mpv playback" : "No track playing"}</span>
+              <span>{activeStatus?.playing ? "mpv playback" : "No track playing"}</span>
             </div>
           </div>
 
@@ -796,7 +1167,18 @@ function App() {
               <button
                 className="control-button"
                 title="停止"
-                onClick={() => execute("mpv_stop")}
+                onClick={async () => {
+                  try {
+                    if (playbackTarget === "remote") {
+                      await sendRemoteMpvCommand(["stop"]);
+                      setMessage("リモート再生を停止しました");
+                    } else {
+                      await execute("mpv_stop");
+                    }
+                  } catch (error) {
+                    setMessage(`停止エラー: ${String(error)}`);
+                  }
+                }}
                 disabled={loading}
               >
                 ■
@@ -804,13 +1186,31 @@ function App() {
 
               <button
                 className="play-button"
-                title={status?.paused ? "再開" : "一時停止"}
-                onClick={() =>
-                  execute(status?.paused ? "mpv_resume" : "mpv_pause")
-                }
-                disabled={loading || !status?.playing}
+                title={activeStatus?.paused ? "再開" : "一時停止"}
+                onClick={async () => {
+                  try {
+                    if (playbackTarget === "remote") {
+                      await sendRemoteMpvCommand([
+                        "set_property",
+                        "pause",
+                        !activeStatus?.paused,
+                      ]);
+
+                      setMessage(
+                        activeStatus?.paused
+                          ? "リモート再生を再開しました"
+                          : "リモート再生を一時停止しました"
+                      );
+                    } else {
+                      await execute(activeStatus?.paused ? "mpv_resume" : "mpv_pause");
+                    }
+                  } catch (error) {
+                    setMessage(`再生操作エラー: ${String(error)}`);
+                  }
+                }}
+                disabled={loading || !activeStatus?.playing}
               >
-                {status?.paused ? "▶" : "Ⅱ"}
+                {activeStatus?.paused ? "▶" : "Ⅱ"}
               </button>
 
               <button
@@ -824,14 +1224,14 @@ function App() {
             </div>
 
             <div className="progress-row">
-              <span>{formatTime(status?.position ?? null)}</span>
+              <span>{formatTime(activeStatus?.position ?? null)}</span>
               <div className="progress-track">
                 <div
                   className="progress-fill"
                   style={{ width: `${progress}%` }}
                 />
               </div>
-              <span>{formatTime(status?.duration ?? null)}</span>
+              <span>{formatTime(activeStatus?.duration ?? null)}</span>
             </div>
           </div>
 
