@@ -1,5 +1,5 @@
 pkgname=rsmusic-player
-pkgver=0.1.0
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="A desktop music player built with Tauri, React and mpv"
 arch=('x86_64')

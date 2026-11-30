@@ -2,8 +2,9 @@ mod player;
 mod remote;
 mod terminal;
 use tauri::Manager;
-
+mod playlist;
 use player::{MpvState, mpv_get_status, mpv_pause, mpv_play, mpv_resume, mpv_start, mpv_stop};
+mod queue;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -30,6 +31,10 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_disconnect,
+            playlist::get_youtube_playlist,
+            queue::save_queue_batch,
+            queue::load_queue,
+            queue::replace_queue,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

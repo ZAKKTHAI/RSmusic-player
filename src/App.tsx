@@ -18,6 +18,15 @@ type MpvStatus = {
   volume: number | null;
 };
 
+type YouTubePlaylist = {
+  title: string | null;
+  uploader: string | null;
+  entries: {
+    id: string | null;
+    title: string | null;
+  }[];
+};
+
 type Page = "home" | "search" | "library" | "playlists" | "queue" | "ssh";
 
 function formatTime(seconds: number | null): string {
@@ -56,8 +65,16 @@ function App() {
   const [playbackTarget, setPlaybackTarget] =
     useState<PlaybackTarget>("local");
 
+  const [playlistUrl, setPlaylistUrl] = useState("");
+  const [playlistInfo, setPlaylistInfo] =
+    useState<YouTubePlaylist | null>(null);
+  const [playlistLoading, setPlaylistLoading] = useState(false);
+  const [playlistError, setPlaylistError] = useState("");
+
   const [remoteStatus, setRemoteStatus] = useState<MpvStatus | null>(null);
   const remoteStatusBufferRef = useRef("");
+
+
 
   async function testSshConnection() {
     if (!sshHost.trim() || !sshUsername.trim()) {
@@ -183,9 +200,8 @@ function App() {
     nextTrack,
     previousTrack,
     cycleRepeatMode,
-    removeTrack,
+    addTracks,
     clearQueue,
-    setCurrentIndex,
   } = useQueue();
 
   console.log({
@@ -281,6 +297,61 @@ function App() {
       setSshMessage("リモートmpvの状態確認コマンドを送信しました");
     } catch (error) {
       setSshMessage(`状態確認エラー: ${String(error)}`);
+    }
+  }
+
+  async function fetchYouTubePlaylist() {
+    if (!playlistUrl.trim()) return;
+
+    setPlaylistLoading(true);
+    setPlaylistError("");
+    setPlaylistInfo(null);
+
+    try {
+      const result = await invoke<YouTubePlaylist>(
+        "get_youtube_playlist",
+        { url: playlistUrl.trim() }
+      );
+
+      setPlaylistInfo(result);
+    } catch (error) {
+      setPlaylistError(String(error));
+    } finally {
+      setPlaylistLoading(false);
+    }
+  }
+
+  async function addPlaylistToQueue() {
+    if (!playlistInfo) return;
+
+    const tracks: Track[] = playlistInfo.entries
+      .filter(
+        (entry): entry is { id: string; title: string | null } =>
+          typeof entry.id === "string" && entry.id.length > 0
+      )
+      .map((entry) => ({
+        id: crypto.randomUUID(),
+        title: entry.title || entry.id,
+        artist: playlistInfo.uploader || "Unknown Artist",
+        url: `https://www.youtube.com/watch?v=${entry.id}`,
+        thumbnail: `https://i.ytimg.com/vi/${entry.id}/hqdefault.jpg`,
+      }));
+
+    const batchSize = 20;
+
+    try {
+      for (let i = 0; i < tracks.length; i += batchSize) {
+        const batch = tracks.slice(i, i + batchSize);
+
+        await invoke<number>("save_queue_batch", {
+          tracks: batch,
+        });
+      }
+
+      addTracks(tracks);
+      setMessage(`${tracks.length}曲を保存してキューに追加しました`);
+    } catch (error) {
+      setMessage(`キュー保存エラー: ${String(error)}`);
     }
   }
 
@@ -891,99 +962,137 @@ function App() {
 
           {page === "playlists" && (
             <section className="page-section">
-              <div className="eyebrow">YOUR COLLECTION</div>
+              <div className="eyebrow">YOUTUBE COLLECTION</div>
               <h1>プレイリスト</h1>
-              <div className="empty-state">
-                <div className="empty-icon">♫</div>
-                <h2>プレイリストを作成しよう</h2>
-                <p>
-                  SQLiteによるプレイリスト保存機能は今後接続します。
-                </p>
-              </div>
-            </section>
-          )}
-            {page === "queue" && (
-              <section className="page-section">
-                <div className="eyebrow">UP NEXT</div>
-                <h1>再生キュー</h1>
 
-                <div className="queue-header">
-                  <span>{queue.length} 曲</span>
-                  {queue.length > 0 && (
-                    <button
-                      className="artwork-toggle"
-                      onClick={clearQueue}
-                    >
-                      キューをクリア
-                    </button>
-                  )}
-                </div>
+              <form
+                className="url-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void fetchYouTubePlaylist();
+                }}
+              >
+                <input
+                  type="url"
+                  value={playlistUrl}
+                  onChange={(event) => setPlaylistUrl(event.target.value)}
+                  placeholder="YouTubeプレイリストURL"
+                  required
+                />
 
-                {queue.length === 0 ? (
-                  <div className="empty-state">
-                    <div className="empty-icon">☷</div>
-                    <h2>再生キューは空です</h2>
-                    <p>ホームから音楽を再生すると、ここに追加されます。</p>
-                  </div>
-                ) : (
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={playlistLoading}
+                >
+                  {playlistLoading ? "取得中..." : "取得"}
+                </button>
+              </form>
+
+              {playlistError && (
+                <p className="error-message">{playlistError}</p>
+              )}
+
+              {playlistInfo && (
+                <div className="playlist-result">
+                  <h2>{playlistInfo.title || "YouTube Playlist"}</h2>
+
+                  <p>
+                    {playlistInfo.uploader || "Unknown Artist"}
+                    {" · "}
+                    {playlistInfo.entries.length}曲
+                  </p>
+
+                  <button
+                    className="primary-button"
+                    onClick={addPlaylistToQueue}
+                  >
+                    ♫ 全曲をキューに追加
+                  </button>
+
                   <div className="queue-list">
-                    {queue.map((track, index) => (
-                      <div
-                        className={`queue-item ${
-                          index === currentIndex ? "active" : ""
-                        }`}
-                        key={track.id}
-                      >
+                    {playlistInfo.entries.map((entry, index) => (
+                      <div className="queue-item" key={entry.id ?? index}>
                         <div className="queue-art">
-                          {track.thumbnail ? (
-                            <img src={track.thumbnail} alt={track.title} />
+                          {entry.id ? (
+                            <img
+                              src={`https://i.ytimg.com/vi/${entry.id}/hqdefault.jpg`}
+                              alt=""
+                            />
                           ) : (
                             "♫"
                           )}
                         </div>
 
                         <div className="queue-info">
-                          <div className="queue-title">{track.title}</div>
-                          <div className="queue-artist">{track.artist}</div>
+                          <div className="queue-title">
+                            {entry.title || entry.id || "不明な動画"}
+                          </div>
+                          <div className="queue-artist">
+                            {playlistInfo.uploader}
+                          </div>
                         </div>
-
-                        {index === currentIndex && (
-                          <span className="queue-playing">再生中</span>
-                        )}
-
-                        <button
-                          className="control-button"
-                          title="この曲を再生"
-                          disabled={loading}
-                          onClick={async () => {
-                            try {
-                              setLoading(true);
-                              await invoke("mpv_play", { url: track.url });
-                              setLastPlayedUrl(track.url);
-                              setCurrentIndex(index);
-                              await refreshStatus();
-                            } catch (error) {
-                              setMessage(String(error));
-                            } finally {
-                              setLoading(false);
-                            }
-                          }}
-                        >
-                          ▶
-                        </button>
-
-                        <button
-                          className="control-button"
-                          title="キューから削除"
-                          onClick={() => removeTrack(index)}
-                        >
-                          ×
-                        </button>
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+            </section>
+          )}
+          {page === "queue" && (
+            <section className="page-section">
+              <div className="eyebrow">UP NEXT</div>
+              <h1>再生キュー</h1>
+
+              <div className="queue-header">
+                <span>{queue.length} 曲</span>
+
+                {queue.length > 0 && (
+                  <button
+                    className="artwork-toggle"
+                    onClick={clearQueue}
+                  >
+                    キューをクリア
+                  </button>
                 )}
-              </section>
+              </div>
+
+              {queue.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon">☷</div>
+                  <h2>再生キューは空です</h2>
+                  <p>プレイリストやホームから曲を追加できます。</p>
+                </div>
+              ) : (
+                <div className="queue-list">
+                  {queue.map((track, index) => (
+                    <div
+                      className={`queue-item ${
+                        index === currentIndex ? "active" : ""
+                      }`}
+                      key={track.id}
+                    >
+                      <div className="queue-art">
+                        {track.thumbnail ? (
+                          <img src={track.thumbnail} alt={track.title} />
+                        ) : (
+                          "♫"
+                        )}
+                      </div>
+
+                      <div className="queue-info">
+                        <div className="queue-title">{track.title}</div>
+                        <div className="queue-artist">{track.artist}</div>
+                      </div>
+
+                      {index === currentIndex && (
+                        <span className="status-label">CURRENT</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
             {page === "ssh" && (
               <section className="page-section">
