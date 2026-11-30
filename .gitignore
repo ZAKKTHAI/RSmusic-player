@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Rust / Tauri build artifacts
+/src-tauri/target/
+
+# Arch Linux package artifacts
+/pkg/
+*.pkg.tar.zst
