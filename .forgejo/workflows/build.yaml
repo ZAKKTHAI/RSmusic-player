@@ -33,6 +33,7 @@ jobs:
           set -euo pipefail
           cd RSmusicplayer
           pnpm install
+          
       - name: Build Tauri application
         run: |
           set -euo pipefail
