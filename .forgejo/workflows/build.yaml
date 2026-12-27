@@ -32,8 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           cd RSmusicplayer
-          pnpm install --frozen-lockfile
-
+          pnpm install
       - name: Build Tauri application
         run: |
           set -euo pipefail
