@@ -39,6 +39,21 @@ jobs:
           cd RSmusicplayer
           pnpm tauri build --no-bundle
 
+        - name: Inspect build output
+        run: |
+          set -euo pipefail
+          cd RSmusicplayer
+
+          echo "=== Release binaries ==="
+          find src-tauri/target/release \
+            -maxdepth 2 \
+            -type f \
+            -executable \
+            -printf '%p\n'
+
+          echo "=== Cargo package name ==="
+          grep -A 5 '^\[package\]' src-tauri/Cargo.toml
+
       - name: Read package metadata
         id: metadata
         run: |
