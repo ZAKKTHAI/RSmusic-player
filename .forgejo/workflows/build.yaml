@@ -40,7 +40,7 @@ jobs:
           cd RSmusicplayer
           pnpm tauri build --no-bundle
 
-        - name: Inspect build output
+      - name: Inspect build output
         run: |
           set -euo pipefail
           cd RSmusicplayer
