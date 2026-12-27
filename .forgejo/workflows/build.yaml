@@ -1,0 +1,124 @@
+
+name: Build Tauri Arch Package
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: native-rust
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: RSmusicplayer
+
+      - name: Check environment
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          node --version
+          pnpm --version
+          makepkg --version
+
+      - name: Install frontend dependencies
+        run: |
+          set -euo pipefail
+          cd RSmusicplayer
+          pnpm install --frozen-lockfile
+
+      - name: Build Tauri application
+        run: |
+          set -euo pipefail
+          cd RSmusicplayer
+          pnpm tauri build --no-bundle
+
+      - name: Read package metadata
+        id: metadata
+        run: |
+          set -euo pipefail
+          cd RSmusicplayer
+
+          PKGVER=$(python3 -c '
+          import tomllib
+          with open("src-tauri/Cargo.toml", "rb") as f:
+              print(tomllib.load(f)["package"]["version"])
+          ')
+
+          echo "pkgver=$PKGVER" >> "$GITHUB_OUTPUT"
+
+      - name: Generate PKGBUILD
+        env:
+          PKGVER: ${{ steps.metadata.outputs.pkgver }}
+        run: |
+          set -euo pipefail
+
+          SOURCE_DIR="$(pwd -P)/RSmusicplayer"
+
+          cat > PKGBUILD <<EOF
+          pkgname=rsmusicplayer
+          pkgver=${PKGVER}
+          pkgrel=1
+          pkgdesc="RSmusicplayer"
+          arch=('x86_64')
+          license=('unknown')
+          depends=('webkit2gtk-4.1' 'gtk3' 'gcc-libs')
+          makedepends=()
+          source=()
+          sha256sums=()
+
+          _srcroot='${SOURCE_DIR}'
+
+          package() {
+              install -Dm755 "\$_srcroot/src-tauri/target/release/rsmusicplayer" \
+                  "\$pkgdir/usr/bin/rsmusicplayer"
+          }
+          EOF
+
+          cat PKGBUILD
+
+      - name: Build Arch package
+        run: |
+          set -euo pipefail
+          makepkg --cleanbuild --nodeps --noconfirm
+
+      - name: Check package
+        id: package
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          packages=(*.pkg.tar.zst)
+
+          if [ "${#packages[@]}" -ne 1 ]; then
+              echo "Expected exactly one package"
+              exit 1
+          fi
+
+          PACKAGE="${packages[0]}"
+          echo "package=$PACKAGE" >> "$GITHUB_OUTPUT"
+
+          pacman -Qp "$PACKAGE"
+          ls -lh "$PACKAGE"
+
+      - name: Upload package artifact
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: rsmusicplayer-arch-package
+          path: "*.pkg.tar.zst"
+          if-no-files-found: error
+
+      - name: Deploy to local Pacman repository
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          PACKAGE: ${{ steps.package.outputs.package }}
+        run: |
+          set -euo pipefail
+          sudo -n /usr/local/sbin/deploy-pacman-package "$PWD/$PACKAGE"
