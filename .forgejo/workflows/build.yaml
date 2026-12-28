@@ -112,11 +112,9 @@ jobs:
           source=()
           sha256sums=()
 
-          _srcroot='${SOURCE_DIR}'
-
           package() {
-              install -Dm755 "$_srcroot/src-tauri/target/release/tauri-app" \
-                      "$pkgdir/usr/bin/rsmusicplayer"
+              install -Dm755 "${SOURCE_DIR}/src-tauri/target/release/tauri-app" \
+                  "\$pkgdir/usr/bin/rsmusicplayer"
           }
           EOF
 
