@@ -115,8 +115,8 @@ jobs:
           _srcroot='${SOURCE_DIR}'
 
           package() {
-              install -Dm755 "\$_srcroot/src-tauri/target/release/rsmusicplayer" \
-                  "\$pkgdir/usr/bin/rsmusicplayer"
+              install -Dm755 "$_srcroot/src-tauri/target/release/tauri-app" \
+                      "$pkgdir/usr/bin/rsmusicplayer"
           }
           EOF
 
