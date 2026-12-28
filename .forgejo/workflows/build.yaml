@@ -45,6 +45,29 @@ jobs:
           set -euo pipefail
           cd RSmusicplayer
 
+          echo "=== Cargo configuration ==="
+          cat src-tauri/Cargo.toml
+
+          echo "=== Release directory ==="
+          ls -lah src-tauri/target/release/
+
+          echo "=== Executable files ==="
+          find src-tauri/target/release \
+            -maxdepth 3 \
+            -type f \
+            -executable \
+            -printf '%p\n'
+
+          echo "=== Tauri configuration ==="
+          find src-tauri -maxdepth 2 \
+            \( -name 'tauri.conf.json' -o -name 'tauri.conf.json5' \) \
+            -print
+
+      - name: Inspect build output
+        run: |
+          set -euo pipefail
+          cd RSmusicplayer
+
           echo "=== Release binaries ==="
           find src-tauri/target/release \
             -maxdepth 2 \
